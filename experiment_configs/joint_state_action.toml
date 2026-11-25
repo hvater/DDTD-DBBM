@@ -1,0 +1,85 @@
+# The priority of settings is:
+# Existing defaults < model-family overrides < system-specific overrides
+
+############################################### EXPERIMENT SETUP ###############################################
+exp_name = "joint_state_action"
+systems = ["fluid_tank", "pendulum", "cart_pole", "pmsm_nominal"]
+objectives = [
+    "dmpe_uniform",
+    "dmpe_static_dynamics",
+    "dmpe_static_curv",
+    "dmpe_static_mixture_dynamics",
+    "dmpe_static_mixture_curv",
+]
+
+[hardware]
+# Detect all visible GPUs; use [0, 1, 2] to select three specific cards.
+# An empty list runs the same jobs sequentially on the CPU.
+gpus = "auto"
+# Reserve up to this many CPU threads per GPU; use the rest for one GP fit.
+cpu_threads_per_gpu = 4
+
+############################################### EXCITATION ###############################################
+
+[excitation]
+model_type = "perfect"
+seeds = [30, 31, 32, 33, 34]
+n_time_steps = 7_000
+noise_variance = 0.0
+constrain_to_ses = true
+use_f64 = false
+learning_rate = 0.01
+
+[excitation.alg_overrides]
+consider_action_distribution = true
+start_optimizing = -1
+clip_action = true
+n_opt_steps = 50
+
+############################################### MODELING ###############################################
+
+[models.gp]
+model_type = "gp_transition"
+seeds = [0]
+use_f64 = true
+perform_validation = false
+
+[models.gp.model_trainer_overrides]
+max_iters = 40
+
+[models.mlp]
+model_type = "neural_euler_large_1"
+seeds = [50, 51, 52, 53, 54]
+use_f64 = false
+perform_validation = true
+validation_every = 250
+selection_metric = "rollout_training_horizon_mse"
+
+[models.mlp.model_trainer_overrides]
+n_iters = 15_000
+
+[models.gru]
+model_type = "gru"
+seeds = [40, 41, 42]
+use_f64 = false
+perform_validation = true
+validation_every = 250
+selection_metric = "rollout_training_horizon_mse"
+
+[models.gru.model_overrides]
+hidden_size = 128
+
+[models.gru.model_trainer_overrides]
+n_iters = 50_000
+sequence_length = 50
+
+[models.gru.by_system.fluid_tank.model_overrides]
+hidden_size = 32
+
+[models.gru.by_system.fluid_tank.model_trainer_overrides]
+n_iters = 5_000
+sequence_length = 100
+
+[models.gru.by_system.pendulum.model_trainer_overrides]
+n_iters = 15_000
+sequence_length = 100

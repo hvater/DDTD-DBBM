@@ -56,6 +56,9 @@ VALIDATION_TRAJECTORIES_ROOT.mkdir(parents=True, exist_ok=True)
 SAFELY_EXCITABLE_SETS_ROOT = Path(__file__).resolve().parent.parent / "data" / "safely_excitable_sets"
 SAFELY_EXCITABLE_SETS_ROOT.mkdir(parents=True, exist_ok=True)
 
+EXPERIMENT_CONFIG_ROOT = Path(__file__).resolve().parent.parent / "experiment_configs"
+EXPERIMENT_CONFIG_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class Systems(Enum):
     FLUID_TANK = 1
