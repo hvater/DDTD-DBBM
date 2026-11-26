@@ -1,3 +1,4 @@
+from abc import ABC, abstractmethod
 import math
 from numbers import Integral
 
@@ -6,9 +7,12 @@ import jax.numpy as jnp
 
 import exciting_environments as excenvs
 
-from admpe.pmsm import NominalSpeedPMSM
+import optax
+import jax_tqdm
 
-SUPPORTED_SIGNALS = ("pi",)
+from admpe.pmsm import PMSMPlanningModel, NominalSpeedPMSM, FastNominalSpeedPMSM
+
+SUPPORTED_SIGNALS = ("pi", "rhc")
 
 PI_DEFAULTS = dict(
     n_targets=20,
@@ -23,56 +27,89 @@ PI_DEFAULTS = dict(
     max_sampling_attempts=1000,
 )
 
+RHC_DEFAULTS = dict(
+    PI_DEFAULTS,
+    horizon=20,
+    n_opt_steps=50,
+    lr=3e-2,
+    penalty_weight=1e3,
+)
 
-class PIController:
-    """dq current PI controller with feedforward and anti-windup.
 
-    References are physical currents in A.
-    Returned actions are normalized voltages.
-    The integral contribution is passed explicitly, in V.
-    """
+class Controller(ABC):
+    """References are currents in A; actions are normalized voltages."""
 
-    def __init__(
-        self,
-        env,
-        *,
-        a=4.0,
-        integral_scale=0.3,
-        anti_windup_time=1e-3,
-        voltage_margin=0.02,
-    ):
+    def __init__(self, env, *, voltage_margin=0.02):
         self.env = env
         self.dt = float(env.tau)
-        self.a = a
-        self.integral_scale = integral_scale
-        self.anti_windup_time = anti_windup_time
 
         p = env.env_properties.static_params
         self.omega = 2 * jnp.pi * p.p * env.nominal_rpm / 60
         self.voltage_limit = (1 - voltage_margin) * p.u_dc / jnp.sqrt(3.0)
 
+    @abstractmethod
     def reset(self, observation):
-        """Return a zero integral contribution with matching shape and dtype."""
-        return jnp.zeros_like(observation)
+        """Return initial controller memory with a fixed array shape."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def __call__(self, state, target_currents, memory):
+        """Return (normalized action, next controller memory)."""
+        raise NotImplementedError
 
     def currents(self, observation):
-        """Convert a normalized current observation to A."""
         n = self.env.env_properties.physical_normalizations
         return jnp.stack(
             (
-                n.i_d.denormalize(observation[0]),
-                n.i_q.denormalize(observation[1]),
-            )
+                n.i_d.denormalize(observation[..., 0]),
+                n.i_q.denormalize(observation[..., 1]),
+            ),
+            axis=-1,
+        )
+
+    def normalize_currents(self, currents):
+        n = self.env.env_properties.physical_normalizations
+        return jnp.stack(
+            (
+                n.i_d.normalize(currents[..., 0]),
+                n.i_q.normalize(currents[..., 1]),
+            ),
+            axis=-1,
         )
 
     def normalize_voltage(self, voltage):
         a = self.env.env_properties.action_normalizations
         return jnp.stack(
             (
-                a.u_d.normalize(voltage[0]),
-                a.u_q.normalize(voltage[1]),
-            )
+                a.u_d.normalize(voltage[..., 0]),
+                a.u_q.normalize(voltage[..., 1]),
+            ),
+            axis=-1,
         )
+
+    def project_voltage(self, voltage):
+        """Project physical voltages onto the admissible voltage circle."""
+        scale = jnp.minimum(
+            1.0,
+            self.voltage_limit
+            / jnp.maximum(
+                jnp.linalg.norm(voltage, axis=-1, keepdims=True),
+                1e-12,
+            ),
+        )
+        return voltage * scale
+
+    def project_actions(self, actions):
+        """Project normalized actions through physical voltage coordinates."""
+        a = self.env.env_properties.action_normalizations
+        voltage = jnp.stack(
+            (
+                a.u_d.denormalize(actions[..., 0]),
+                a.u_q.denormalize(actions[..., 1]),
+            ),
+            axis=-1,
+        )
+        return self.normalize_voltage(self.project_voltage(voltage))
 
     def motor_terms(self, currents):
         """Return differential inductances and holding voltage."""
@@ -84,32 +121,106 @@ class PIController:
         holding_voltage = p.r_s * currents + self.omega * jnp.stack((-lut[5], lut[4]))
         return inductances, holding_voltage
 
-    def __call__(self, state, target_currents, integral):
-        """Compute the normalized action and next integral contribution."""
-        i = jnp.stack(
-            (
-                state.physical_state.i_d,
-                state.physical_state.i_q,
-            )
-        )
+
+class PIController(Controller):
+    def __init__(
+        self,
+        env,
+        *,
+        a=4.0,
+        integral_scale=0.3,
+        anti_windup_time=1e-3,
+        voltage_margin=0.02,
+    ):
+        super().__init__(env, voltage_margin=voltage_margin)
+        self.a = a
+        self.integral_scale = integral_scale
+        self.anti_windup_time = anti_windup_time
+
+    def reset(self, observation):
+        return jnp.zeros_like(observation)
+
+    def __call__(self, state, target_currents, memory):
+        i = jnp.stack((state.physical_state.i_d, state.physical_state.i_q))
         error = target_currents - i
 
         inductances, feedforward = self.motor_terms(i)
         kp = inductances / (1.5 * self.a * self.dt)
         ki = self.integral_scale * kp / (1.5 * self.a**2 * self.dt)
 
-        raw_voltage = feedforward + kp * error + integral
-
-        # Radial projection onto the admissible voltage circle.
-        voltage = raw_voltage * jnp.minimum(
-            1.0,
-            self.voltage_limit / jnp.maximum(jnp.linalg.norm(raw_voltage), 1e-12),
-        )
+        raw_voltage = feedforward + kp * error + memory
+        voltage = self.project_voltage(raw_voltage)
 
         # Back-calculation anti-windup.
-        next_integral = integral + self.dt * (ki * error + (voltage - raw_voltage) / self.anti_windup_time)
+        next_memory = memory + self.dt * (ki * error + (voltage - raw_voltage) / self.anti_windup_time)
+        return self.normalize_voltage(voltage), next_memory
 
-        return self.normalize_voltage(voltage), next_integral
+
+class RHCController(Controller):
+    def __init__(
+        self,
+        env,
+        *,
+        cfg,
+        penalty_function,
+        voltage_margin=0.02,
+    ):
+        super().__init__(env, voltage_margin=voltage_margin)
+        self.horizon = cfg["horizon"]
+        self.n_opt_steps = cfg["n_opt_steps"]
+        self.penalty_weight = cfg["penalty_weight"]
+        self.penalty_function = penalty_function
+        self.optimizer = optax.adam(cfg["lr"])
+
+        self.model = PMSMPlanningModel(
+            env=FastNominalSpeedPMSM(
+                nominal_rpm=env.nominal_rpm,
+                tau=env.tau,
+                process_noise_variance=0.0,
+            )
+        )
+
+    def reset(self, observation):
+        _, voltage = self.motor_terms(self.currents(observation))
+        holding_action = self.normalize_voltage(voltage)
+        return self.project_actions(jnp.broadcast_to(holding_action, (self.horizon, self.env.action_dim)))
+
+    def __call__(self, state, target_currents, memory):
+        plan = memory
+        observation = self.env.generate_observation(state)
+        target = self.normalize_currents(target_currents)
+
+        def loss(actions):
+            predicted = self.model(observation, actions)
+            tracking = jnp.mean(jnp.sum((predicted[1:] - target) ** 2, axis=-1))
+            penalty = self.penalty_function(predicted, actions) / self.horizon
+            return tracking + self.penalty_weight * penalty
+
+        value_and_gradient = jax.value_and_grad(loss)
+
+        def optimize(_, carry):
+            actions, opt_state, best, best_loss = carry
+            value, gradient = value_and_gradient(actions)
+
+            improved = value < best_loss
+            best = jnp.where(improved, actions, best)
+            best_loss = jnp.where(improved, value, best_loss)
+
+            updates, opt_state = self.optimizer.update(gradient, opt_state, actions)
+            actions = self.project_actions(optax.apply_updates(actions, updates))
+            return actions, opt_state, best, best_loss
+
+        optimized, _, best, best_loss = jax.lax.fori_loop(
+            0,
+            self.n_opt_steps,
+            optimize,
+            (plan, self.optimizer.init(plan), plan, loss(plan)),
+        )
+        actions = jnp.where(loss(optimized) < best_loss, optimized, best)
+
+        # Apply the first action; reuse the shifted remainder next time.
+        next_plan = jnp.concatenate((actions[1:], actions[-1:]), axis=0)
+        return actions[0], next_plan
 
 
 def get_candidate_batch_function(
@@ -168,13 +279,23 @@ def get_candidate_batch_function(
     lower = jnp.stack([axis[0] for axis in safe_state_set.axes])
     upper = jnp.stack([axis[-1] for axis in safe_state_set.axes])
 
-    controller = PIController(
-        env,
-        a=cfg["a"],
-        integral_scale=cfg["integral_scale"],
-        anti_windup_time=cfg["anti_windup_time"],
-        voltage_margin=cfg["voltage_margin"],
-    )
+    if params["signal_name"] == "pi":
+        controller = PIController(
+            env,
+            a=cfg["a"],
+            integral_scale=cfg["integral_scale"],
+            anti_windup_time=cfg["anti_windup_time"],
+            voltage_margin=cfg["voltage_margin"],
+        )
+    elif params["signal_name"] == "rhc":
+        controller = RHCController(
+            env,
+            cfg=cfg,
+            penalty_function=penalty_function,
+            voltage_margin=cfg["voltage_margin"],
+        )
+    else:
+        raise ValueError(f"Unknown controller: {params['signal_name']}")
 
     currents = controller.currents
     normalize_voltage = controller.normalize_voltage
@@ -269,6 +390,11 @@ def get_candidate_batch_function(
             cfg["target_steps_max"] + 1,
         )
 
+        @jax_tqdm.scan_tqdm(
+            n_steps,
+            print_rate=min(10, n_steps),
+            desc="RHC rollout",
+        )
         def step(carry, _):
             state, integral, index, elapsed = carry
 
@@ -298,7 +424,7 @@ def get_candidate_batch_function(
                 jnp.int32(0),
                 jnp.int32(0),
             ),
-            xs=None,
+            xs=jnp.arange(n_steps),
             length=n_steps,
         )
 

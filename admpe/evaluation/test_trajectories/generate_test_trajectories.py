@@ -98,7 +98,7 @@ def setup_experiment(
         if env.process_noise_variance != 0.0:
             raise ValueError("The current OCP loss requires a noiseless environment.")
     elif signal_name in pi.SUPPORTED_SIGNALS:
-        signal_params = dict(pi.PI_DEFAULTS)
+        signal_params = dict(pi.RHC_DEFAULTS if signal_name == "rhc" else pi.PI_DEFAULTS)
         overrides = signal_overrides or {}
 
         unknown = set(overrides) - set(signal_params)
