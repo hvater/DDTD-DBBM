@@ -98,10 +98,12 @@ def rollout_mse(model, validation_rollout_data, tau, featurize, *, training_hori
 
         for horizon in sorted({9, 29, 100, 249, training_horizon} - {None}):
             if horizon > squared_error.shape[1]:
-                raise ValueError(
-                    f"{signal_key}: requested {horizon} prediction steps, "
-                    f"but only {squared_error.shape[1]} are available."
-                )
+                if horizon == training_horizon:
+                    raise ValueError(
+                        f"{signal_key}: requested training horizon of {horizon} prediction steps, "
+                        f"but only {squared_error.shape[1]} are available."
+                    )
+                continue
 
             rollout_mse_values[f"{key}_h{horizon}"] = jnp.mean(squared_error[:, :horizon])
 
