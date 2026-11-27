@@ -27,7 +27,7 @@ run_testing_dataset_experiment(
     system_name=system_name,
     signal_name="rhc",
     seed=222222,
-    exp_name="rhc_revisit_pmsm",
+    exp_name="rhc_fast_switching",
     use_f64=False,
     gpu_id=1,
     n_sequences=1000,

@@ -33,6 +33,9 @@ RHC_DEFAULTS = dict(
     n_opt_steps=50,
     lr=3e-2,
     penalty_weight=1e3,
+    target_steps_min=3,
+    target_steps_max=12,
+    n_targets=250,
 )
 
 
