@@ -15,6 +15,7 @@ from dmpe.utils.signals import aprbs
 from dmpe.utils.env_utils.cart_pole_utils import setup_env as setup_cart_pole
 from dmpe.utils.env_utils.fluid_tank_utils import setup_env as setup_fluid_tank
 from dmpe.utils.env_utils.pendulum_utils import setup_env as setup_pendulum
+
 from admpe.pmsm import setup_env as setup_pmsm
 
 from admpe.modeling.modeling_parameterization import get_base_model_type
@@ -22,7 +23,9 @@ from admpe.modeling.neural_euler import NeuralEulerODE, NeuralEulerODECartpole, 
 from admpe.modeling.rnn import GRU, GRUPendulum, GRUCartpole
 from admpe.modeling.gp_modeling import GPTransitionModel
 
+
 from admpe.excitation.gp_excitation.gp_model import GPModel, update_gp_dataset
+from admpe.density_estimation import uniform_kde_target, weighted_kde_target
 from admpe.adaptive_densities import TargetDensity
 from admpe.vector_fields import DynamicsVectorField, CurvatureVectorField, LolaVectorField
 from admpe.excitation.excitation_parameterization import fetch_parameterization
@@ -125,31 +128,33 @@ def construct_target_distribution(
     env,
     excitation_objective,
     penalty_function,
-    system_name: str,
-    constrain_to_ses: bool = False,
+    system_name,
+    constrain_to_ses,
 ):
-    """Constructs target distribution p^* based of the given parameterization.
-
-    The state-action joint distribution is constructed and then the actions are marginalized if only
-    states are to be considered.
-    """
-
     assert alg_params["target_distribution"] is None
 
-    # construct full state-action distribution
     obs_dim = env.obs_dim
     act_dim = env.action_dim
+    dim = obs_dim + act_dim
+    n = alg_params["points_per_dim"]
 
-    uniform_distribution = get_uniform_target_distribution(
-        dim=obs_dim + act_dim,
-        points_per_dim=alg_params["points_per_dim"],
-        bandwidth=alg_params["bandwidth"],
-        grid_extend=alg_params["grid_extend"],
-        consider_action_distribution=True,
-        penalty_function=alg_params["penalty_function"],
-        act_dim=act_dim,
-        obs_dim=obs_dim,
+    joint_grid = build_grid(
+        dim,
+        -alg_params["grid_extend"],
+        alg_params["grid_extend"],
+        n,
     )
+
+    constr_func = lambda z_g: penalty_function(z_g[..., None, :obs_dim], z_g[..., None, -act_dim:])
+    penalty_mask = jax.vmap(constr_func, in_axes=0)(joint_grid) == 0
+    mask = penalty_mask
+
+    if constrain_to_ses:
+        from admpe.sets import SafelyExcitableSet
+
+        ses, ses_path = SafelyExcitableSet.from_system_name(system_name)
+        safe_mask = ses.contains(joint_grid)
+        mask = mask & safe_mask
 
     curvature_dynamics = None
     if system_name == "pmsm_nominal" and excitation_objective in ("dmpe_static_curv", "dmpe_static_mixture_curv"):
@@ -158,149 +163,117 @@ def construct_target_distribution(
         curvature_dynamics = _make_pmsm_curvature_dynamics(env, n_substeps=alg_params["target_integration_substeps"])
 
     if excitation_objective == "dmpe_uniform":
-        target_distribution = uniform_distribution
-
-    elif excitation_objective == "dmpe_static_dynamics":
-        vf = DynamicsVectorField.from_env(
-            env,
-            penalty_function,
-            alg_params["points_per_dim"],
-            low=-alg_params["grid_extend"],
-            high=alg_params["grid_extend"],
-        )
-        target = TargetDensity.from_vector_field(
-            vf=vf,
+        target_distribution = uniform_kde_target(
+            joint_grid=joint_grid,
+            source_mask=mask,
+            points_per_dim=n,
+            grid_extend=alg_params["grid_extend"],
             bandwidth=alg_params["bandwidth"],
-            penalty_function=penalty_function,
-            consider_action_distribution=True,
-            obs_dim=env.obs_dim,
-            act_dim=env.action_dim,
         )
-        target_distribution = target.p[0]
-
-    elif excitation_objective == "dmpe_static_mixture_dynamics":
-        vf = DynamicsVectorField.from_env(
-            env,
-            penalty_function,
-            alg_params["points_per_dim"],
-            low=-alg_params["grid_extend"],
-            high=alg_params["grid_extend"],
-        )
-        target = TargetDensity.from_vector_field(
-            vf=vf,
-            bandwidth=alg_params["bandwidth"],
-            penalty_function=penalty_function,
-            consider_action_distribution=True,
-            obs_dim=env.obs_dim,
-            act_dim=env.action_dim,
-        )
-        target_distribution = (target.p[0] + uniform_distribution) / 2
-    elif excitation_objective == "dmpe_static_curv":
-        vf = CurvatureVectorField.from_env(
-            env,
-            penalty_function,
-            points_per_dim=alg_params["points_per_dim"],
-            low=-alg_params["grid_extend"],
-            high=alg_params["grid_extend"],
-            use_discrete_dynamics=True,
-            smooth_domain=(lambda q: (q[0] > -1.0)) if isinstance(env, excenvs.FluidTank) else None,
-            discrete_dynamics_fn=curvature_dynamics,
-        )
-        target = TargetDensity.from_vector_field(
-            vf=vf,
-            bandwidth=alg_params["bandwidth"],
-            penalty_function=penalty_function,
-            consider_action_distribution=True,
-            obs_dim=env.obs_dim,
-            act_dim=env.action_dim,
-        )
-        target_distribution = target.p[0]
-
-    elif excitation_objective == "dmpe_static_mixture_curv":
-        vf = CurvatureVectorField.from_env(
-            env,
-            penalty_function,
-            points_per_dim=alg_params["points_per_dim"],
-            low=-alg_params["grid_extend"],
-            high=alg_params["grid_extend"],
-            use_discrete_dynamics=True,
-            smooth_domain=(lambda q: (q[0] > -1.0)) if isinstance(env, excenvs.FluidTank) else None,
-            discrete_dynamics_fn=curvature_dynamics,
-        )
-        target = TargetDensity.from_vector_field(
-            vf=vf,
-            bandwidth=alg_params["bandwidth"],
-            penalty_function=penalty_function,
-            consider_action_distribution=True,
-            obs_dim=env.obs_dim,
-            act_dim=env.action_dim,
-        )
-        target_distribution = (target.p[0] + uniform_distribution) / 2
-
-    elif excitation_objective.startswith("dmpe_static_LOLA_"):
-        if excitation_objective == "dmpe_static_LOLA_analytical":
-            lola_vf = LolaVectorField.from_env(
+    else:
+        if excitation_objective == "dmpe_static_dynamics":
+            vf = DynamicsVectorField.from_env(
                 env,
                 penalty_function,
                 alg_params["points_per_dim"],
                 low=-alg_params["grid_extend"],
                 high=alg_params["grid_extend"],
-                analytical_jac=True,
             )
-        elif excitation_objective == "dmpe_static_LOLA_ls":
-            lola_vf = LolaVectorField.from_env(
+            weights = jnp.linalg.norm(vf.values, axis=-1)[:, None]
+            weights = weights / jnp.sum(weights)
+        elif excitation_objective == "dmpe_static_mixture_dynamics":
+            vf = DynamicsVectorField.from_env(
                 env,
                 penalty_function,
                 alg_params["points_per_dim"],
                 low=-alg_params["grid_extend"],
                 high=alg_params["grid_extend"],
-                analytical_jac=False,
+            )
+            dyn_weights = jnp.linalg.norm(vf.values, axis=-1)
+            dyn_weights = jnp.where(mask, dyn_weights, 0.0)
+            dyn_weights = dyn_weights / dyn_weights.sum()
+
+            uniform_weights = mask.astype(dyn_weights.dtype)
+            uniform_weights = uniform_weights / uniform_weights.sum()
+
+            weights = 1 / 2 * dyn_weights + 1 / 2 * uniform_weights
+
+        elif excitation_objective == "dmpe_static_curv":
+            vf = CurvatureVectorField.from_env(
+                env,
+                penalty_function,
+                points_per_dim=alg_params["points_per_dim"],
+                low=-alg_params["grid_extend"],
+                high=alg_params["grid_extend"],
+                use_discrete_dynamics=True,
+                smooth_domain=(lambda q: (q[0] > -1.0)) if isinstance(env, excenvs.FluidTank) else None,
+                discrete_dynamics_fn=curvature_dynamics,
+            )
+            weights = vf.values[:, 0]
+            weights = weights / weights.sum()
+        elif excitation_objective == "dmpe_static_mixture_curv":
+            vf = CurvatureVectorField.from_env(
+                env,
+                penalty_function,
+                points_per_dim=alg_params["points_per_dim"],
+                low=-alg_params["grid_extend"],
+                high=alg_params["grid_extend"],
+                use_discrete_dynamics=True,
+                smooth_domain=(lambda q: (q[0] > -1.0)) if isinstance(env, excenvs.FluidTank) else None,
+                discrete_dynamics_fn=curvature_dynamics,
+            )
+            curv_weights = vf.values[:, 0]
+            curv_weights = jnp.where(mask, curv_weights, 0.0)
+            curv_weights = curv_weights / curv_weights.sum()
+
+            uniform_weights = mask.astype(curv_weights.dtype)
+            uniform_weights = uniform_weights / uniform_weights.sum()
+
+            weights = 1 / 2 * curv_weights + 1 / 2 * uniform_weights
+        else:
+            raise NotImplementedError(
+                "No target construction is implemented for the specified "
+                + f"excitation objective: '{excitation_objective}'."
             )
 
-        lola_target = TargetDensity.from_vector_field(
-            vf=lola_vf,
-            bandwidth=0.1,
-            penalty_function=penalty_function,
-            consider_action_distribution=True,
-            obs_dim=env.obs_dim,
-            act_dim=env.action_dim,
-        )
-        # mix lola_target with uniform distribution to ensure general coverage
-        target_distribution = (lola_target.p[0] + uniform_distribution) / 2
-
-    if constrain_to_ses:
-        from admpe.sets import SafelyExcitableSet
-
-        safely_excitable_set, _ = SafelyExcitableSet.from_system_name(system_name)
-
-        # regenerates grid for the target distribution as it is not returned
-        joint_grid = build_grid(
-            dim=obs_dim + act_dim,
-            low=-alg_params["grid_extend"],
-            high=alg_params["grid_extend"],
-            points_per_dim=alg_params["points_per_dim"],
+        target_distribution = weighted_kde_target(
+            joint_grid,
+            mask,
+            source_weights=weights,
+            bandwidth=alg_params["bandwidth"],
         )
 
-        safe_mask = safely_excitable_set.contains(joint_grid)[:, None]
-        target_distribution = jnp.where(safe_mask, target_distribution, 0.0)
-        mass = target_distribution.sum()
-        if not bool(jnp.isfinite(mass) & (mass > 0)):
-            raise ValueError("Target has no finite positive mass inside the safely excitable set.")
-        target_distribution = target_distribution / mass
+    target_distribution = DensityEstimate.from_estimate(
+        p=target_distribution.p / jnp.sum(target_distribution.p),
+        n_additional_observations=0,
+        density_estimate=target_distribution,
+    )
 
     if not alg_params["consider_action_distribution"]:
 
         # marginalize actions for the state-only case
         # first change shape to (points_per_dim, points_per_dim, ..., points_per_dim)
-        target_distribution = target_distribution.reshape(
+        p = target_distribution.p[0].reshape(
             (alg_params["points_per_dim"],) * (obs_dim + act_dim),
         )
         # then sum over all dimensions that belong to action dimensions
-        target_distribution = target_distribution.sum(
+        p = p.sum(
             axis=tuple(range(obs_dim, obs_dim + act_dim)),
         ).reshape(-1, 1)
 
-    return target_distribution
+        target_distribution = DensityEstimate(
+            p=p[None],
+            z_g=build_grid(
+                obs_dim,
+                -alg_params["grid_extend"],
+                alg_params["grid_extend"],
+                n,
+            ),
+            bandwidth=target_distribution.bandwidth,
+            n_observations=target_distribution.n_observations,
+        )
+
+    return target_distribution.p[0]
 
 
 def setup_algorithm_parameterization(
