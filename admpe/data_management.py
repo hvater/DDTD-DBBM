@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from copy import deepcopy
 from enum import Enum
-from functools import partial
+import re
 
 import numpy as np
 import pandas as pd
@@ -430,22 +430,66 @@ def provide_modeling_results_overview(results: dict):
     return provide_results_overview(results, MODELING_OVERVIEW_FIELDS)
 
 
+def _select_sequence_paths(
+    system_name: str,
+    identifiers: list[str],
+    root: str | Path,
+) -> list[Path]:
+    if (
+        not isinstance(identifiers, list)
+        or not identifiers
+        or any(not isinstance(name, str) or not name.strip() for name in identifiers)
+    ):
+        raise ValueError("Provide a non-empty list of identifiers.")
+
+    root = Path(root)
+    if not root.is_dir():
+        raise FileNotFoundError(root)
+
+    requested = set(identifiers)
+    paths = []
+
+    for metadata_path in sorted(root.rglob("experiment.json")):
+        if "_incomplete" in metadata_path.relative_to(root).parts:
+            continue
+
+        metadata = json.loads(metadata_path.read_text())
+        if metadata.get("system_name") != system_name or metadata.get("status") != "completed":
+            continue
+
+        # exp_id: <system>-<signal>-<identifier>-<uuid>-seed<seed>
+        prefix = f"{system_name}-{metadata['signal_name']}-"
+        match = re.fullmatch(
+            rf"{re.escape(prefix)}(?P<identifier>.+)-[0-9a-f]{{8}}-seed[0-9]+",
+            metadata["exp_id"],
+        )
+        if match and match["identifier"] in requested:
+            paths.append(metadata_path.parent)
+
+    if not paths:
+        raise ValueError(f"No completed {system_name!r} datasets for " f"identifiers {identifiers!r} under {root}.")
+
+    return paths
+
+
 def load_validation_sequences(
     system_name: str,
+    *,
+    identifiers: list[str],
     root: str | Path = VALIDATION_TRAJECTORIES_ROOT / "safely_excitable_trajectories",
 ):
-    log.info("Searching for validation sequences at:" + str(root))
-    paths = [file.parent for file in sorted(Path(root).rglob("experiment.json"))]
-    return load_sequences(system_name=system_name, paths=paths, discovering=True)
+    paths = _select_sequence_paths(system_name, identifiers, root)
+    return load_sequences(system_name=system_name, paths=paths)
 
 
 def load_testing_sequences(
     system_name: str,
+    *,
+    identifiers: list[str],
     root: str | Path = TESTING_TRAJECTORIES_ROOT / "safely_excitable_trajectories",
 ):
-    log.info("Searching for testing sequences at:" + str(root))
-    paths = [file.parent for file in sorted(Path(root).rglob("experiment.json"))]
-    return load_sequences(system_name=system_name, paths=paths, discovering=True)
+    paths = _select_sequence_paths(system_name, identifiers, root)
+    return load_sequences(system_name=system_name, paths=paths)
 
 
 def load_sequences(

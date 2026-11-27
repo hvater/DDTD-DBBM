@@ -23,6 +23,7 @@ import sys
 import time
 import tomllib
 
+from admpe.data_management import _select_sequence_paths
 from admpe.runners.run_campaign_job import find_completed_result, read_json, write_json
 
 REPO = Path(__file__).resolve().parents[2]
@@ -203,22 +204,41 @@ def stop_campaign(signum, frame):
 
 
 def check_validation_data(config):
-    """Require the existing reference trajectories before starting training."""
-    if not any(model.get("perform_validation") for model in config["models"].values()):
-        return
+    """Check the rollout datasets that modeling jobs will actually load."""
     root = REPO / "data/validation_trajectories/safely_excitable_trajectories"
-    counts = Counter()
-    for path in root.rglob("experiment.json"):
-        metadata = read_json(path)
-        if metadata.get("status") == "completed" and metadata.get("system_name") in config["systems"]:
-            if not (path.parent / metadata.get("dataset_file", "dataset.npz")).is_file():
-                raise ValueError(f"Missing validation data: {path.parent}")
-            counts[metadata["system_name"], metadata["signal_name"]] += 1
-    for system in config["systems"]:
-        signals = ["pi"] if system == "pmsm_nominal" else ["aprbs", "multisine", "ocp"]
-        for signal_name in signals:
-            if counts[system, signal_name] != 1:
-                raise ValueError(f"Expected one completed {system}/{signal_name} validation dataset.")
+    checked = []
+
+    for job in build_jobs(config):
+        if job["kind"] != "modeling":
+            continue
+
+        settings = job["settings"]
+        if not settings.get("perform_validation"):
+            continue
+
+        system = settings["system_name"]
+        identifiers = settings.get("validation_data_identifiers")
+
+        if identifiers is None:
+            metric = settings.get("selection_metric") or ""
+            if metric.startswith("rollout_"):
+                raise ValueError(
+                    f"{system}/{settings['model_type']}: rollout validation " "requires validation_data_identifiers."
+                )
+            continue
+
+        selection = (system, identifiers)
+        if selection in checked:
+            continue
+
+        paths = _select_sequence_paths(system, identifiers, root)
+        for path in paths:
+            metadata = read_json(path / "experiment.json")
+            archive = path / metadata.get("dataset_file", "dataset.npz")
+            if not archive.is_file():
+                raise FileNotFoundError(f"Missing validation data: {archive}")
+
+        checked.append(selection)
 
 
 def start_job(job, slot, states, directory, lock_fd):

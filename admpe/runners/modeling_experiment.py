@@ -177,6 +177,7 @@ def run_modeling_experiment(
     *,
     model_trainer_overrides=None,
     model_overrides=None,
+    validation_data_identifiers=None,
 ):
     # validate further inputs
     if gpu_id < -1:
@@ -199,6 +200,13 @@ def run_modeling_experiment(
         )
         if len(seeds_to_run) > 1:
             raise ValueError("gp_transition accepts only one modeling seed because training is deterministic.")
+    if (
+        perform_validation
+        and selection_metric is not None
+        and selection_metric.startswith("rollout_")
+        and validation_data_identifiers is None
+    ):
+        raise ValueError("Rollout model selection requires validation_data_identifiers.")
 
     jax.config.update("jax_enable_x64", use_f64)
     devices = jax.devices("cpu" if gpu_id == -1 else "gpu")
@@ -222,7 +230,7 @@ def run_modeling_experiment(
     paths = []
     with jax.default_device(devices[index]):
 
-        validation_data = get_validation_data(system_name) if perform_validation else None
+        validation_data = get_validation_data(system_name, validation_data_identifiers) if perform_validation else None
 
         for dataset_idx, dataset_path in enumerate(dataset_paths, start=1):
             dataset_path = Path(dataset_path)

@@ -45,8 +45,9 @@ def generate_one_step_validation_data(
 
 def load_rollout_validation_data(
     system_name,
+    validation_data_identifiers,
 ):
-    validation_data = load_validation_sequences(system_name)
+    validation_data = load_validation_sequences(system_name, identifiers=validation_data_identifiers)
     if not validation_data:
         log.warning("No rollout validation data available")
     return validation_data
@@ -54,15 +55,19 @@ def load_rollout_validation_data(
 
 def get_validation_data(
     system_name,
+    validation_data_identifiers: list[str] | None = None,
     one_step_points_per_dim: int = 10,
 ):
-
     validation_data = {}
     validation_data["one_step"] = generate_one_step_validation_data(
         system_name=system_name,
         points_per_dim=one_step_points_per_dim,
     )
-    validation_data["rollout"] = load_rollout_validation_data(system_name)
+    if validation_data_identifiers is not None:
+        validation_data["rollout"] = load_rollout_validation_data(
+            system_name,
+            validation_data_identifiers=validation_data_identifiers,
+        )
 
     return validation_data
 
@@ -130,21 +135,27 @@ def one_step_mse(model, validation_data, tau, featurize):
 
 def validate(model, validation_data, tau, featurize, *, training_horizon=None):
 
-    return {
+    metrics = {
         "one_step_mse": one_step_mse(
             model,
             validation_data["one_step"],
             tau,
             featurize,
-        ),
-        **rollout_mse(
-            model,
-            validation_data["rollout"],
-            tau,
-            featurize,
-            training_horizon=training_horizon,
-        ),
+        )
     }
+
+    if "rollout" in validation_data:
+        metrics.update(
+            rollout_mse(
+                model,
+                validation_data["rollout"],
+                tau,
+                featurize,
+                training_horizon=training_horizon,
+            )
+        )
+
+    return metrics
 
 
 def visualize_validation_scores(
