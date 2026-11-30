@@ -11,13 +11,13 @@ from admpe.excitation.excitation_experiment_setup import SUPPORTED_SYSTEMS
 from admpe.runners.modeling_experiment import run_modeling_experiment
 
 if __name__ == "__main__":
-    exp_name = "initial_submission"
+    exp_name = "joint_state_action"
 
     hidden_size_per_system = {
         "fluid_tank": 32,
         "pendulum": 128,
         "cart_pole": 128,
-        "pmsm_nominal": 128,
+        "pmsm_nominal": 32,
     }
 
     n_iters_per_system = {
@@ -35,6 +35,10 @@ if __name__ == "__main__":
     }
 
     for system_name in SUPPORTED_SYSTEMS:
+
+        if system_name != "pmsm_nominal":
+            continue
+
         results = list_excitation_results(
             system_name=system_name,
             exp_name=exp_name,
@@ -48,11 +52,11 @@ if __name__ == "__main__":
             dataset_paths=dataset_paths,
             model_type="gru",
             gpu_id=0,
-            exp_name="initial_submission",
+            exp_name="test_small_pmsm",
             seeds=np.arange(40, 43, 1).tolist(),
-            perform_validation=True,
-            validation_every=250,
-            selection_metric="rollout_training_horizon_mse",
+            perform_validation=False,
+            # validation_every=250,
+            # selection_metric="rollout_training_horizon_mse",
             model_overrides={"hidden_size": hidden_size_per_system[system_name]},
             model_trainer_overrides={
                 "n_iters": n_iters_per_system[system_name],

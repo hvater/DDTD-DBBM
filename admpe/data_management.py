@@ -60,13 +60,6 @@ EXPERIMENT_CONFIG_ROOT = Path(__file__).resolve().parent.parent / "experiment_co
 EXPERIMENT_CONFIG_ROOT.mkdir(parents=True, exist_ok=True)
 
 
-class Systems(Enum):
-    FLUID_TANK = 1
-    PENDULUM = 2
-    CART_POLE = 3
-    PMSM_NOMINAL = 4
-
-
 def _json_value(value):
     """Record arrays and configuration objects without pickling executable code."""
     if value is None or isinstance(value, (str, int, float, bool)):
