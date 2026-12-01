@@ -26,6 +26,7 @@ class ExcitationObjective(StrEnum):
 class ModelFamily(StrEnum):
     PERFECT = "perfect"
     NEURAL_EULER = "neural_euler"
+    BOUNDED_NEURAL_EULER = "bounded_neural_euler"
     GRU = "gru"
     GP_TRANSITION = "gp_transition"
     # GP_SEQUENCE = "gp_sequence"  # Not implemented yet.
