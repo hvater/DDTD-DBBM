@@ -1,4 +1,5 @@
 from typing import Callable
+import math
 
 import jax
 import jax.numpy as jnp
@@ -140,3 +141,28 @@ class NeuralEulerODECartpole(NeuralEulerODE):
             [next_obs[..., 0], next_obs[..., 1], (((next_obs[..., 2] + 1) % 2) - 1), next_obs[..., 3]], axis=-1
         )
         return next_obs
+
+
+class BoundedNeuralEulerODE(NeuralEulerODE):
+    max_delta: float = eqx.field(static=True)
+
+    def __init__(self, *args, max_delta: float, **kwargs):
+        max_delta = float(max_delta)
+        if not math.isfinite(max_delta) or max_delta <= 0:
+            raise ValueError("max_delta must be finite and positive.")
+
+        super().__init__(*args, **kwargs)
+        self.max_delta = max_delta
+
+    def step(self, obs, action, tau):
+        delta = tau * self.func(obs, action)
+        bounded_delta = self.max_delta * jnp.tanh(delta / self.max_delta)
+        return obs + bounded_delta
+
+
+class BoundedNeuralEulerODEPendulum(NeuralEulerODEPendulum, BoundedNeuralEulerODE):
+    pass
+
+
+class BoundedNeuralEulerODECartpole(NeuralEulerODECartpole, BoundedNeuralEulerODE):
+    pass

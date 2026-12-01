@@ -19,7 +19,14 @@ from dmpe.utils.env_utils.pendulum_utils import setup_env as setup_pendulum
 from admpe.pmsm import setup_env as setup_pmsm
 
 from admpe.modeling.modeling_parameterization import get_base_model_type
-from admpe.modeling.neural_euler import NeuralEulerODE, NeuralEulerODECartpole, NeuralEulerODEPendulum
+from admpe.modeling.neural_euler import (
+    NeuralEulerODE,
+    NeuralEulerODECartpole,
+    NeuralEulerODEPendulum,
+    BoundedNeuralEulerODE,
+    BoundedNeuralEulerODECartpole,
+    BoundedNeuralEulerODEPendulum,
+)
 from admpe.modeling.rnn import GRU, GRUPendulum, GRUCartpole
 from admpe.modeling.gp_modeling import GPTransitionModel
 
@@ -43,23 +50,27 @@ SUPPORTED_OBJECTIVES = (
     "gp_grid",
     "gp_trajectory",
 )
-SUPPORTED_MODELS = ("neural_euler", "perfect")
+SUPPORTED_MODELS = ("neural_euler", "perfect", "bounded_neural_euler")
 
 _SYSTEM_SETUP = {
     ("pmsm_nominal", "perfect"): (setup_pmsm, None),
     ("pmsm_nominal", "neural_euler"): (setup_pmsm, NeuralEulerODE),
+    ("pmsm_nominal", "bounded_neural_euler"): (setup_pmsm, BoundedNeuralEulerODE),
     ("pmsm_nominal", "gru"): (setup_pmsm, GRU),
     ("pmsm_nominal", "gp_transition"): (setup_pmsm, GPTransitionModel),
     ("fluid_tank", "perfect"): (setup_fluid_tank, None),
     ("fluid_tank", "neural_euler"): (setup_fluid_tank, NeuralEulerODE),
+    ("fluid_tank", "bounded_neural_euler"): (setup_fluid_tank, BoundedNeuralEulerODE),
     ("fluid_tank", "gru"): (setup_fluid_tank, GRU),
     ("fluid_tank", "gp_transition"): (setup_fluid_tank, GPTransitionModel),
     ("pendulum", "perfect"): (setup_pendulum, None),
     ("pendulum", "neural_euler"): (setup_pendulum, NeuralEulerODEPendulum),
+    ("pendulum", "bounded_neural_euler"): (setup_pendulum, BoundedNeuralEulerODEPendulum),
     ("pendulum", "gru"): (setup_pendulum, GRUPendulum),
     ("pendulum", "gp_transition"): (setup_pendulum, GPTransitionModel),
     ("cart_pole", "perfect"): (setup_cart_pole, None),
     ("cart_pole", "neural_euler"): (setup_cart_pole, NeuralEulerODECartpole),
+    ("cart_pole", "bounded_neural_euler"): (setup_cart_pole, BoundedNeuralEulerODECartpole),
     ("cart_pole", "gru"): (setup_cart_pole, GRUCartpole),
     ("cart_pole", "gp_transition"): (setup_cart_pole, GPTransitionModel),
 }

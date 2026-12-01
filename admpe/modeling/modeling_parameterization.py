@@ -45,8 +45,8 @@ def fetch_parameterization(
 ):
     obs_dim, action_dim, default_length, angle_indices = SYSTEM_SPECS[system_name]
 
-    if model_type.startswith("neural_euler"):
-        if model_type == "neural_euler":
+    if model_type.startswith("neural_euler") or model_type.startswith("bounded_neural_euler"):
+        if model_type in ("neural_euler", "bounded_neural_euler"):
             size_identifier = "large"
             sequence_length = default_length
         else:
@@ -85,6 +85,9 @@ def fetch_parameterization(
             tau=MODEL_TAU,  # NOTE: physically not true, but intended: tau is to be removed from the models
             n_iters=4000,
         )
+        if model_type.startswith("bounded"):
+            model_params["max_delta"] = 2.0
+
         model_class = proposed_model_class
 
     elif model_type.startswith("gru"):

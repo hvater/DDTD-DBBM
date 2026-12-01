@@ -45,6 +45,8 @@ def fetch_parameterization(system_name, model_type, excitation_objective):
             depth=3,
             key=None,
         )
+        if model_type.startswith("bounded_neural_euler"):
+            model_params["max_delta"] = 2.0
 
     elif system_name == "pendulum":
 
@@ -81,6 +83,8 @@ def fetch_parameterization(system_name, model_type, excitation_objective):
             depth=3,
             key=None,
         )
+        if model_type.startswith("bounded_neural_euler"):
+            model_params["max_delta"] = 2.0
 
     elif system_name == "cart_pole":
 
@@ -117,6 +121,8 @@ def fetch_parameterization(system_name, model_type, excitation_objective):
             depth=3,
             key=None,
         )
+        if model_type.startswith("bounded_neural_euler"):
+            model_params["max_delta"] = 2.0
 
     elif system_name == "pmsm_nominal":
         env, penalty_function, featurize, _ = setup_pmsm()
@@ -152,6 +158,8 @@ def fetch_parameterization(system_name, model_type, excitation_objective):
             featurize=featurize,
             key=None,
         )
+        if model_type.startswith("bounded_neural_euler"):
+            model_params["max_delta"] = 2.0
 
     else:
         raise ValueError(f"No parameterization could be found for system_name: '{system_name}'")
