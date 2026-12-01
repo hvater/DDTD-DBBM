@@ -14,6 +14,7 @@ from admpe.evaluation.modeling_evaluation import (
     generate_default_prediction_validation_points,
 )
 from admpe.evaluation.model_wrapping import EnvWrapper
+from admpe.sets import SafelyExcitableSet
 
 
 def generate_one_step_validation_data(
@@ -29,6 +30,13 @@ def generate_one_step_validation_data(
         dim=env.obs_dim + env.action_dim,
         validation_points_per_dim=points_per_dim,
     )
+    safely_excitable_set, _ = SafelyExcitableSet.from_system_name(system_name)
+    points = points[safely_excitable_set.contains(points)]
+    if points.shape[0] == 0:
+        raise ValueError(
+            f"No one-step validation points lie in the safely excitable set for {system_name!r}. "
+            "Increase points_per_dim."
+        )
     observations = points[:, : env.obs_dim]
     actions = points[:, env.obs_dim :]
     wrapped_env = EnvWrapper(env, featurize)

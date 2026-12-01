@@ -23,7 +23,7 @@ import sys
 import time
 import tomllib
 
-from admpe.data_management import _select_sequence_paths
+
 from admpe.runners.run_campaign_job import find_completed_result, read_json, write_json
 
 REPO = Path(__file__).resolve().parents[2]
@@ -111,7 +111,10 @@ def build_jobs(config):
                 name = f"{system}-{objective}-seed{seed}"
                 settings = deepcopy(config["excitation"])
                 settings.update(
-                    system_name=system, excitation_objective=objective, seeds=[seed], exp_name=config["exp_name"]
+                    system_name=system,
+                    excitation_objective=objective,
+                    seeds=[seed],
+                    exp_name=settings.get("exp_name", config["exp_name"]),
                 )
                 jobs.append(
                     dict(id=f"excite-{name}", kind="excitation", device="gpu", depends_on=None, settings=settings)
@@ -205,6 +208,8 @@ def stop_campaign(signum, frame):
 
 def check_validation_data(config):
     """Check the rollout datasets that modeling jobs will actually load."""
+    from admpe.data_management import _select_sequence_paths
+
     root = REPO / "data/validation_trajectories/safely_excitable_trajectories"
     checked = []
 
