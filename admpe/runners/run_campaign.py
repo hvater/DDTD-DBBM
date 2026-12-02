@@ -356,6 +356,8 @@ def schedule(jobs, slots, directory, lock_fd, retry_failed):
 
 
 def main():
+    os.environ["JAX_PLATFORMS"] = "cpu"
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--overview", action="store_true", help="Show completed experiments for this config")
@@ -398,7 +400,7 @@ def main():
         return 0
     print("Jobs:", dict(Counter(job["settings"]["model_type"] for job in jobs)))
     print("Joint state-action coverage:", config["excitation"]["alg_overrides"]["consider_action_distribution"])
-    print("GPUs:", config["hardware"]["gpus"], "; CPU fits: 1")
+    print("GPUs:", config["hardware"]["gpus"])
     print("Campaign state and logs:", directory)
     if args.dry_run:
         return 0
