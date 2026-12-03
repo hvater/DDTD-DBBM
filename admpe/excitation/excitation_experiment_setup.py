@@ -10,7 +10,7 @@ import diffrax
 import exciting_environments as excenvs
 
 
-from dmpe.utils.density_estimation import build_grid, DensityEstimate, get_uniform_target_distribution
+from dmpe.utils.density_estimation import build_grid, DensityEstimate
 from dmpe.utils.signals import aprbs
 from dmpe.utils.env_utils.cart_pole_utils import setup_env as setup_cart_pole
 from dmpe.utils.env_utils.fluid_tank_utils import setup_env as setup_fluid_tank
@@ -141,7 +141,12 @@ def construct_target_distribution(
     penalty_function,
     system_name,
     constrain_to_ses,
+    *,
+    return_details=False,
 ):
+    if return_details and not alg_params["consider_action_distribution"]:
+        raise ValueError("Sampling details require a joint state-action target.")
+
     assert alg_params["target_distribution"] is None
 
     obs_dim = env.obs_dim
@@ -155,6 +160,8 @@ def construct_target_distribution(
         alg_params["grid_extend"],
         n,
     )
+
+    weights = None
 
     constr_func = lambda z_g: penalty_function(z_g[..., None, :obs_dim], z_g[..., None, -act_dim:])
     penalty_mask = jax.vmap(constr_func, in_axes=0)(joint_grid) == 0
@@ -283,6 +290,27 @@ def construct_target_distribution(
             bandwidth=target_distribution.bandwidth,
             n_observations=target_distribution.n_observations,
         )
+
+    if return_details:
+        kernel_centers = joint_grid[mask]
+
+        if weights is None:
+            # Uniform target: equal weight for each admissible center.
+            kernel_weights = jnp.ones(
+                kernel_centers.shape[0],
+                dtype=joint_grid.dtype,
+            )
+        else:
+            # Match the centers selected by the KDE construction.
+            kernel_weights = jnp.asarray(weights)[mask].reshape(-1)
+
+        kernel_weights = kernel_weights / kernel_weights.sum()
+
+        return target_distribution, {
+            "mask": mask,
+            "kernel_centers": kernel_centers,
+            "kernel_weights": kernel_weights,
+        }
 
     return target_distribution.p[0]
 
