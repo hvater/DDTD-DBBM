@@ -30,7 +30,12 @@ def find_completed_result(kind, settings):
     seed = settings["seeds"][0]
     if kind == "excitation":
         prefix = f"{system}-{settings['excitation_objective']}-{model}-{tag}"
-        required = ["trajectory.npz", "estimator.eqx", "model.eqx"]
+        sampling_mode = settings.get("sampling_mode", "trajectory")
+        required = (
+            ["transitions.npz", "estimator.eqx"]
+            if sampling_mode == "direct"
+            else ["trajectory.npz", "estimator.eqx", "model.eqx"]
+        )
     else:
         prefix = f"modeling-{system}-{model}-{tag}"
         required = ["model.eqx"]
@@ -40,6 +45,8 @@ def find_completed_result(kind, settings):
             continue
         metadata = read_json(path / "experiment.json")
         if metadata.get("status") != "completed":
+            continue
+        if kind == "excitation" and metadata.get("sampling_mode", "trajectory") != sampling_mode:
             continue
         if (
             kind == "modeling"
@@ -67,15 +74,17 @@ def find_completed_result(kind, settings):
 def run_one_job(kind, settings):
     """Keep experiment arguments close to the existing runner APIs."""
     if kind == "excitation":
-        import optax
         from admpe.runners.excitation_experiment import run_excitation_experiment
 
-        settings["alg_overrides"]["excitation_optimizer"] = optax.adabelief(settings.pop("learning_rate"))
+        if settings.get("sampling_mode", "trajectory") == "trajectory":
+            import optax
+
+            settings["alg_overrides"]["excitation_optimizer"] = optax.adabelief(settings.pop("learning_rate"))
         return run_excitation_experiment(**settings)
+    else:
+        from admpe.runners.modeling_experiment import run_modeling_experiment
 
-    from admpe.runners.modeling_experiment import run_modeling_experiment
-
-    return run_modeling_experiment(**settings)
+        return run_modeling_experiment(**settings)
 
 
 def main(request_path):

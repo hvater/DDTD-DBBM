@@ -23,6 +23,17 @@ def setup_parameterization(
     model_trainer_params = apply_overrides(model_trainer_params, model_trainer_overrides)
     model_params = apply_overrides(model_params, model_overrides)
 
+    if train_data["metadata"].get("sampling_mode", "trajectory") == "direct":
+        if not model_type.startswith(("neural_euler", "bounded_neural_euler")):
+            raise ValueError("Direct-transition training currently supports neural Euler models.")
+
+        if model_trainer_params["sequence_length"] != 2:
+            raise ValueError(
+                "Direct transitions require sequence_length=2 "
+                "(one prediction step). Use neural_euler_large_1 "
+                "or override sequence_length=2."
+            )
+
     if model_type == "gp_transition":
         n_available = train_data["actions"].shape[0]
         max_points = model_trainer_params["max_train_points"]

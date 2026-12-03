@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from dmpe.models.model_training import ModelTrainer
 from admpe.modeling.validation import validate
 from admpe.modeling.gp_modeling import fit_gp_transitions, GPTransitionModel
+from admpe.modeling.transition_training import fit_transition_batches
 
 
 def fit_gp(
@@ -102,6 +103,18 @@ def fit_nn(
     observations = train_data["observations"]
     actions = train_data["actions"]
 
+    is_direct = train_data.get("metadata", {}).get("sampling_mode", "trajectory") == "direct"
+    if is_direct:
+        next_observations = train_data["next_observations"]
+        if (
+            observations.ndim != 2
+            or actions.ndim != 2
+            or next_observations.shape != observations.shape
+            or actions.shape[0] != observations.shape[0]
+            or observations.shape[0] == 0
+        ):
+            raise ValueError("Expected aligned, nonempty arrays of independent transitions.")
+
     n_iters = params["n_iters"]
 
     best_model, best_score, best_iteration = model, math.inf, None
@@ -111,14 +124,25 @@ def fit_nn(
 
         # the model is only evaluated in the first iteration
         if iteration > 0:
-            model, opt_state, average_loss, loader_key = model_trainer.fit(
-                model=model,
-                k=jnp.array([observations.shape[0]]),
-                observations=observations,
-                actions=actions,
-                opt_state=opt_state,
-                loader_key=loader_key,
-            )
+            if is_direct:
+                model, opt_state, average_loss, loader_key = fit_transition_batches(
+                    model,
+                    model_trainer,
+                    observations,
+                    actions,
+                    next_observations,
+                    opt_state,
+                    loader_key,
+                )
+            else:
+                model, opt_state, average_loss, loader_key = model_trainer.fit(
+                    model=model,
+                    k=jnp.array([observations.shape[0]]),
+                    observations=observations,
+                    actions=actions,
+                    opt_state=opt_state,
+                    loader_key=loader_key,
+                )
 
         if iteration % validation_every != 0 and iteration != n_iters:
             continue
