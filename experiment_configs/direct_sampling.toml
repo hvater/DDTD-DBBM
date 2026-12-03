@@ -1,0 +1,44 @@
+exp_name = "joint_state_action_direct_v1"
+
+systems = [
+    "fluid_tank",
+    "pendulum",
+    "cart_pole",
+    "pmsm_nominal",
+]
+
+objectives = [
+    "dmpe_uniform",
+    "dmpe_static_dynamics",
+    "dmpe_static_curv",
+    "dmpe_static_mixture_dynamics",
+    "dmpe_static_mixture_curv",
+]
+
+[hardware]
+gpus = []
+cpu_threads_per_gpu = 4
+
+[excitation]
+sampling_mode = "direct"
+model_type = "perfect"
+seeds = [30, 31, 32, 33, 34]
+n_time_steps = 25_000
+noise_variance = 0.0
+constrain_to_ses = true
+use_f64 = false
+direct_batch_size = 128
+
+[excitation.alg_overrides]
+consider_action_distribution = true
+
+[models.mlp]
+model_type = "neural_euler_large_1"
+seeds = [50, 51, 52, 53, 54]
+use_f64 = false
+perform_validation = true
+validation_every = 250
+selection_metric = "one_step_mse"
+
+[models.mlp.model_trainer_overrides]
+n_iters = 15_000
