@@ -285,10 +285,16 @@ def plot_excitation_feature_grid(
 ):
     """Use the existing full feature grids for one excitation run."""
     if view == "samples":
-        data = jnp.concatenate(
-            [result["observations"][:-1], result["actions"]],
-            axis=-1,
-        )
+        if result["observations"].shape[0] == result["actions"].shape[0] + 1:
+            data = jnp.concatenate(
+                [result["observations"][:-1], result["actions"]],
+                axis=-1,
+            )
+        else:
+            data = jnp.concatenate(
+                [result["observations"], result["actions"]],
+                axis=-1,
+            )
         if labels is None:
             labels = list(range(data.shape[-1]))
 

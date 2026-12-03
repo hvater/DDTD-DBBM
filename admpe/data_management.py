@@ -152,6 +152,15 @@ def save_excitation_result(path: Path, result: tuple):
     eqx.tree_serialise_leaves(path / "estimator.eqx", estimator)
 
 
+def save_direct_excitation_result(path: Path, data: dict, estimator):
+    """Save independent transitions and their empirical KDE."""
+    np.savez_compressed(
+        path / "transitions.npz",
+        **{name: np.asarray(value) for name, value in data.items()},
+    )
+    eqx.tree_serialise_leaves(path / "estimator.eqx", estimator)
+
+
 def list_excitation_results(
     path: Path | None = None,
     system_name: str | list[str] | None = None,
@@ -266,14 +275,33 @@ def load_excitation_result(path: str | Path, *, dtype=None):
     metadata = json.loads((foldername / "experiment.json").read_text())
     if metadata["status"] != "completed":
         raise ValueError(f"Experiment is not completed: {foldername}")
-    params = metadata["params"]
 
-    with np.load(foldername / "trajectory.npz", allow_pickle=False) as archive:
-        trajectory = {
-            name: load_jax_array(archive[name], dtype) for name in ("observations", "actions", "proposed_actions")
-        }
-        trajectory["losses"] = archive["losses"].tolist()
-        trajectory["data_losses"] = archive["data_losses"].tolist() if "data_losses" in archive else None
+    params = metadata["params"]
+    sampling_mode = metadata.get("sampling_mode", "trajectory")
+
+    if sampling_mode == "direct":
+        with np.load(foldername / "transitions.npz", allow_pickle=False) as archive:
+            data = {
+                name: load_jax_array(archive[name], dtype)
+                for name in (
+                    "observations",
+                    "actions",
+                    "next_observations",
+                    "kernel_centers",
+                    "kernel_weights",
+                )
+            }
+
+    elif sampling_mode == "trajectory":
+        with np.load(foldername / "trajectory.npz", allow_pickle=False) as archive:
+            data = {
+                name: load_jax_array(archive[name], dtype) for name in ("observations", "actions", "proposed_actions")
+            }
+            data["losses"] = archive["losses"].tolist()
+            data["data_losses"] = archive["data_losses"].tolist() if "data_losses" in archive else None
+
+    else:
+        raise ValueError(f"Unknown sampling_mode: {sampling_mode!r}")
 
     # reconstruct objects
     loading_params = deepcopy(params["model_params"])
@@ -285,12 +313,17 @@ def load_excitation_result(path: str | Path, *, dtype=None):
         # perfect model knowledge has been utilized in the experiment
         model = None
 
-    estimator_template = setup_estimator(metadata["excitation_objective"], params, trajectory)
+    estimator_template = setup_estimator(
+        metadata["excitation_objective"],
+        params,
+        data,
+        sampling_mode=sampling_mode,
+    )
     estimator = load_eqx_with_dtype(foldername / "estimator.eqx", estimator_template, dtype)
 
     return {
         "metadata": metadata,
-        **trajectory,
+        **data,
         "model": model,
         "estimator": estimator,
     }

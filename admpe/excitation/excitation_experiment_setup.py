@@ -441,7 +441,13 @@ def setup_model(system_name, model_type, model_params):
     return model_class(**params)
 
 
-def setup_estimator(excitation_objective, params, trajectory=None):
+def setup_estimator(
+    excitation_objective,
+    params,
+    trajectory=None,
+    *,
+    sampling_mode="trajectory",
+):
 
     if params["model_params"] is not None:
         dim_obs_space = params["model_params"]["obs_dim"]
@@ -467,9 +473,10 @@ def setup_estimator(excitation_objective, params, trajectory=None):
     else:
         # reconstruct the density estimate
         n_grid_points = params["alg_params"]["points_per_dim"] ** dim
+        p_shape = (1, n_grid_points, 1) if sampling_mode == "direct" else (n_grid_points, 1)
 
         estimator = DensityEstimate(
-            p=jnp.zeros([n_grid_points, 1]),
+            p=jnp.zeros(p_shape),
             z_g=build_grid(
                 dim,
                 low=-params["alg_params"]["grid_extend"],

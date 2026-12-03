@@ -12,12 +12,15 @@ os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
 import jax
 
+from admpe.enum import ExcitationObjective
 from dmpe.algorithms.algorithms import excite_with_dmpe
 
+from admpe.excitation.direct_sampling import sample_direct_transitions
 from admpe.excitation.gp_excitation.algorithm import excite_with_gp_uncertainty
 from admpe.data_management import (
     EXCITATION_EXPERIMENTS_ROOT,
     save_excitation_result,
+    save_direct_excitation_result,
     write_metadata,
 )
 from admpe.excitation.excitation_experiment_setup import (
@@ -32,6 +35,11 @@ from admpe.excitation.excitation_experiment_setup import (
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run excitation experiments for one or more seeds.")
     parser.add_argument("--system_name", choices=SUPPORTED_SYSTEMS, required=True)
+    parser.add_argument(
+        "--sampling_mode",
+        choices=("trajectory", "direct"),
+        default="trajectory",
+    )
     parser.add_argument("--excitation_objective", choices=SUPPORTED_OBJECTIVES, required=True)
     parser.add_argument("--model_type", choices=SUPPORTED_MODELS, default="neural_euler")
     parser.add_argument("--seeds", nargs="+", type=int, default=[0])
@@ -41,6 +49,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument(
         "--n_time_steps", type=int, default=7_000, help="Number of observations, including the initial one."
     )
+    parser.add_argument("--direct_batch_size", type=int, default=128)
     # parser.add_argument("--points_per_dim", type=int, default=10)
     parser.add_argument("--output_root", type=Path, default=EXCITATION_EXPERIMENTS_ROOT)
     parser.add_argument("--continue_on_error", action="store_true")
@@ -60,6 +69,8 @@ def run_experiment_for_seed(
     callback=None,
     callback_every: int | None = None,
     *,
+    sampling_mode: str = "trajectory",
+    direct_batch_size: int = 128,
     alg_overrides=None,
     model_trainer_overrides=None,
     model_overrides=None,
@@ -88,6 +99,7 @@ def run_experiment_for_seed(
         use_f64=bool(jax.config.jax_enable_x64),
         device=str(jax.config.jax_default_device),
         status="running",
+        sampling_mode=sampling_mode,
     )
     write_metadata(working_path / "experiment.json", metadata)
 
@@ -108,56 +120,72 @@ def run_experiment_for_seed(
     )
 
     try:
-        env, params, proposed_actions, loader_key, expl_key, process_noise_key, planning_model = setup_experiment(
-            system_name,
-            excitation_objective,
-            model_type,
-            seed,
-            n_time_steps,
-            noise_variance,
-            constrain_to_ses,
-            alg_overrides=alg_overrides,
-            model_trainer_overrides=model_trainer_overrides,
-            model_overrides=model_overrides,
-        )
-        metadata["params"] = params
-        write_metadata(working_path / "experiment.json", metadata)
-
-        if excitation_objective.startswith("gp_"):
-            excite = excite_with_gp_uncertainty
+        if sampling_mode == "direct":
+            params, data, estimator = sample_direct_transitions(
+                system_name,
+                excitation_objective,
+                seed,
+                n_samples=n_time_steps - 1,
+                noise_variance=noise_variance,
+                constrain_to_ses=constrain_to_ses,
+                alg_overrides=alg_overrides,
+                batch_size=direct_batch_size,
+            )
+            metadata["params"] = params
+            save_direct_excitation_result(working_path, data, estimator)
+            observations, actions = data["observations"], data["actions"]
         else:
-            excite = excite_with_dmpe
+            env, params, proposed_actions, loader_key, expl_key, process_noise_key, planning_model = setup_experiment(
+                system_name,
+                excitation_objective,
+                model_type,
+                seed,
+                n_time_steps,
+                noise_variance,
+                constrain_to_ses,
+                alg_overrides=alg_overrides,
+                model_trainer_overrides=model_trainer_overrides,
+                model_overrides=model_overrides,
+            )
+            metadata["params"] = params
+            write_metadata(working_path / "experiment.json", metadata)
 
-        alg_params = params["alg_params"]
-        target = alg_params.get("target_distribution")
-        log.info(
-            "Starting run %s: preparation_seconds=%.2f; obs_dim=%d; action_dim=%d; "
-            "horizon=%s; opt_steps=%s; starts=%s; points_per_dim=%s; bandwidth=%s; "
-            "consider_actions=%s; target_shape=%s",
-            exp_id,
-            perf_counter() - started,
-            env.obs_dim,
-            env.action_dim,
-            alg_params.get("n_prediction_steps"),
-            alg_params.get("n_opt_steps"),
-            alg_params.get("n_starts"),
-            alg_params.get("points_per_dim"),
-            alg_params.get("bandwidth"),
-            alg_params.get("consider_action_distribution"),
-            None if target is None else target.shape,
-        )
-        result = excite(
-            env,
-            params,
-            proposed_actions,
-            loader_key,
-            expl_key,
-            process_noise_key,
-            callback=callback,
-            callback_every=callback_every,
-            planning_model=planning_model,
-        )
-        save_excitation_result(working_path, result)
+            if excitation_objective.startswith("gp_"):
+                excite = excite_with_gp_uncertainty
+            else:
+                excite = excite_with_dmpe
+
+            alg_params = params["alg_params"]
+            target = alg_params.get("target_distribution")
+            log.info(
+                "Starting run %s: preparation_seconds=%.2f; obs_dim=%d; action_dim=%d; "
+                "horizon=%s; opt_steps=%s; starts=%s; points_per_dim=%s; bandwidth=%s; "
+                "consider_actions=%s; target_shape=%s",
+                exp_id,
+                perf_counter() - started,
+                env.obs_dim,
+                env.action_dim,
+                alg_params.get("n_prediction_steps"),
+                alg_params.get("n_opt_steps"),
+                alg_params.get("n_starts"),
+                alg_params.get("points_per_dim"),
+                alg_params.get("bandwidth"),
+                alg_params.get("consider_action_distribution"),
+                None if target is None else target.shape,
+            )
+            result = excite(
+                env,
+                params,
+                proposed_actions,
+                loader_key,
+                expl_key,
+                process_noise_key,
+                callback=callback,
+                callback_every=callback_every,
+                planning_model=planning_model,
+            )
+            save_excitation_result(working_path, result)
+            observations, actions = result[:2]
         metadata["status"] = "completed"
         metadata["elapsed_seconds"] = perf_counter() - started
         write_metadata(working_path / "experiment.json", metadata)
@@ -183,8 +211,8 @@ def run_experiment_for_seed(
         "Completed run %s: elapsed_seconds=%.2f; observations_shape=%s; actions_shape=%s; saved_to=%s",
         exp_id,
         metadata["elapsed_seconds"],
-        result[0].shape,
-        result[1].shape,
+        observations.shape,
+        actions.shape,
         final_path,
     )
     return final_path
@@ -206,6 +234,8 @@ def run_excitation_experiment(
     callback=None,
     callback_every: int | None = None,
     *,
+    sampling_mode: str = "trajectory",
+    direct_batch_size: int = 128,
     alg_overrides=None,
     model_trainer_overrides=None,
     model_overrides=None,
@@ -217,6 +247,21 @@ def run_excitation_experiment(
     Callbacks follow the selected algorithm's callback API.
     """
     validate_experiment(system_name, excitation_objective, model_type, n_time_steps)
+
+    if sampling_mode not in ("trajectory", "direct"):
+        raise ValueError("sampling_mode must be 'trajectory' or 'direct'.")
+
+    if sampling_mode == "direct":
+        if model_type != "perfect":
+            raise ValueError("Direct sampling requires model_type='perfect'.")
+
+        ExcitationObjective(excitation_objective)
+
+        if model_overrides or model_trainer_overrides:
+            raise ValueError("Direct sampling does not train a model during data generation.")
+
+        if callback is not None or callback_every is not None:
+            raise ValueError("Trajectory callbacks are unavailable for direct sampling.")
 
     # validate further inputs
     if gpu_id < -1:
@@ -284,6 +329,8 @@ def run_excitation_experiment(
                         output_root=output_root,
                         callback=callback,
                         callback_every=callback_every,
+                        sampling_mode=sampling_mode,
+                        direct_batch_size=direct_batch_size,
                         alg_overrides=alg_overrides,
                         model_trainer_overrides=model_trainer_overrides,
                         model_overrides=model_overrides,
