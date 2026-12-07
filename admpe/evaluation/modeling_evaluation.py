@@ -157,13 +157,19 @@ def evaluate_model(
     wrapped_model: ModelWrapper,
     wrapped_env: EnvWrapper,
     filter_testing_points: bool = False,
+    *,
+    include_rollouts: bool = True,
 ):
+    """Evaluate one-step predictions and, optionally, trajectory rollouts."""
     safely_excitable_set = SafelyExcitableSet.from_system_name(system_name)[0] if filter_testing_points else None
     prediction_metric_values = evaluate_model_prediction(
         wrapped_model,
         wrapped_env,
         safely_excitable_set=safely_excitable_set,
     )
+
+    if not include_rollouts:
+        return {"prediction": prediction_metric_values}
 
     if filter_testing_points:
         rollout_data_path = TESTING_TRAJECTORIES_ROOT / "safely_excitable_trajectories"
@@ -191,13 +197,17 @@ def update_modeling_df(
     result_paths: list[pathlib.Path],
     filter_testing_points: bool = False,
     *,
+    include_rollouts: bool = True,
     dtype=None,
 ):
-    """Append new modeling experiments and fill in their excitation objectives.
+    """Append new modeling experiments with prediction and optional rollout metrics.
 
     Args:
         df: Existing dataframe, or None to start a new one.
         result_paths: Paths to modeling experiment directories.
+        include_rollouts: If False, evaluate only one-step predictions without
+            loading testing trajectories. Existing exp_ids are skipped; use a
+            separate dataframe when switching evaluation modes.
 
     Returns:
         A new dataframe containing existing and newly evaluated results.
@@ -262,7 +272,11 @@ def update_modeling_df(
 
         wrapped_model, wrapped_env = get_wrapped_model_and_env(result)
         metrics_jax = evaluate_model(
-            metadata["system_name"], wrapped_model, wrapped_env, filter_testing_points=filter_testing_points
+            metadata["system_name"],
+            wrapped_model,
+            wrapped_env,
+            filter_testing_points=filter_testing_points,
+            include_rollouts=include_rollouts,
         )
 
         metrics = to_python(metrics_jax)
