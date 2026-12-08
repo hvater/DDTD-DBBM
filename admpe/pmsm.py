@@ -12,11 +12,15 @@ from exciting_environments import CoreEnvironment
 from exciting_environments.pmsm import PMSM, MotorVariant
 
 from dmpe.models.model_utils import simulate_ahead_with_env
+from admpe.pmsm_interpolation import (
+    FluxInterpolator,
+    construct_spline_interpolation,
+)
 
 
 class NominalSpeedPMSM(PMSM):
     nominal_rpm: float = eqx.field(static=True)
-    _saturation_lut: jax.Array
+    flux_interpolator: FluxInterpolator
 
     def __init__(
         self,
@@ -24,6 +28,7 @@ class NominalSpeedPMSM(PMSM):
         *,
         tau=1e-4,
         process_noise_variance=0.0,
+        flux_interpolator: FluxInterpolator | None = None,
     ):
         self.nominal_rpm = float(nominal_rpm)
         super().__init__(
@@ -42,10 +47,14 @@ class NominalSpeedPMSM(PMSM):
             tau=tau,
             process_noise_variance=process_noise_variance,
         )
-        names = ("L_dd", "L_dq", "L_qd", "L_qq", "Psi_d", "Psi_q")
-        self._saturation_lut = jnp.stack(
-            [self.LUT_values[name] for name in names],
-            axis=-1,
+        self.flux_interpolator = (
+            construct_spline_interpolation(
+                degree=5,
+                rms_tol=0.05,
+                dtype=jnp.float32,
+            )
+            if flux_interpolator is None
+            else flux_interpolator
         )
 
     def generate_observation(self, state):
@@ -131,29 +140,17 @@ class NominalSpeedPMSM(PMSM):
         return self.generate_state_from_observation(obs, key)
 
     def _interpolate_saturation(self, i_d, i_q):
-        """Interpolate all six quantities using shared indices and weights."""
-        grid_d, grid_q = self.LUT_grids["L_dd"]
+        """Return differential inductances and flux linkages."""
+        currents = jnp.stack((i_d, i_q))
+        flux, inductances = self.flux_interpolator(currents)
 
-        ix = jnp.clip(
-            jnp.searchsorted(grid_d, i_d) - 1,
-            0,
-            grid_d.shape[0] - 2,
-        )
-        iy = jnp.clip(
-            jnp.searchsorted(grid_q, i_q) - 1,
-            0,
-            grid_q.shape[0] - 2,
-        )
-
-        tx = (i_d - grid_d[ix]) / (grid_d[ix + 1] - grid_d[ix])
-        ty = (i_q - grid_q[iy]) / (grid_q[iy + 1] - grid_q[iy])
-
-        values = self._saturation_lut
-        return (
-            values[ix, iy] * (1 - tx) * (1 - ty)
-            + values[ix + 1, iy] * tx * (1 - ty)
-            + values[ix, iy + 1] * (1 - tx) * ty
-            + values[ix + 1, iy + 1] * tx * ty
+        # Preserve the ordering expected by existing consumers:
+        # L_dd, L_dq, L_qd, L_qq, Psi_d, Psi_q.
+        return jnp.concatenate(
+            (
+                inductances.reshape(-1),
+                flux,
+            )
         )
 
     def nonlinear_ode(self, t, y, args, action):
@@ -261,11 +258,13 @@ class FastNominalSpeedPMSM(NominalSpeedPMSM):
         tau=1e-4,
         process_noise_variance=0.0,
         solver=None,
+        flux_interpolator: FluxInterpolator | None = None,
     ):
         super().__init__(
             nominal_rpm=nominal_rpm,
             tau=tau,
             process_noise_variance=process_noise_variance,
+            flux_interpolator=flux_interpolator if flux_interpolator is not None else None,
         )
         self._solver = diffrax.Heun() if solver is None else solver
 

@@ -541,6 +541,7 @@ def setup_experiment(
             tau=env.tau,
             process_noise_variance=0.0,
             solver=diffrax.Heun(),
+            flux_interpolator=env.flux_interpolator,
         )
         planning_model = PMSMPlanningModel(env=planning_env)
         params["planning_solver"] = type(planning_env._solver).__name__

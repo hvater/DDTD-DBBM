@@ -152,6 +152,7 @@ def get_candidate_batch_function(
             nominal_rpm=env.nominal_rpm,
             tau=env.tau,
             process_noise_variance=0.0,
+            flux_interpolator=env.flux_interpolator,
         )
         planning_model = PMSMPlanningModel(env=planning_env)
         prefix_loss = partial(
