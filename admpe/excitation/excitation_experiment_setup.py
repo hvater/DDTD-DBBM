@@ -174,6 +174,14 @@ def construct_target_distribution(
         safe_mask = ses.contains(joint_grid)
         mask = mask & safe_mask
 
+    def curvature_domain(q):
+        selected = jnp.asarray(True)
+        if constrain_to_ses:
+            selected = ses.contains(q)
+        if isinstance(env, excenvs.FluidTank):
+            selected = selected & (q[0] > -1.0)
+        return selected
+
     curvature_dynamics = None
     if system_name == "pmsm_nominal" and excitation_objective in ("dmpe_static_curv", "dmpe_static_mixture_curv"):
         # Record the target integration setting in saved experiment parameters.
@@ -224,7 +232,7 @@ def construct_target_distribution(
                 low=-alg_params["grid_extend"],
                 high=alg_params["grid_extend"],
                 use_discrete_dynamics=True,
-                smooth_domain=(lambda q: (q[0] > -1.0)) if isinstance(env, excenvs.FluidTank) else None,
+                smooth_domain=curvature_domain,
                 discrete_dynamics_fn=curvature_dynamics,
             )
             weights = vf.values[:, 0]
@@ -237,7 +245,7 @@ def construct_target_distribution(
                 low=-alg_params["grid_extend"],
                 high=alg_params["grid_extend"],
                 use_discrete_dynamics=True,
-                smooth_domain=(lambda q: (q[0] > -1.0)) if isinstance(env, excenvs.FluidTank) else None,
+                smooth_domain=curvature_domain,
                 discrete_dynamics_fn=curvature_dynamics,
             )
             curv_weights = vf.values[:, 0]

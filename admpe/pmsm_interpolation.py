@@ -130,33 +130,19 @@ class FluxInterpolator(eqx.Module):
     def _evaluate(self, currents):
         currents = jnp.asarray(currents, dtype=self.patches.dtype)
 
-        lower = jnp.stack((self.breaks_d[0], self.breaks_q[0]))
-        upper = jnp.stack((self.breaks_d[-1], self.breaks_q[-1]))
-
-        # Boundary point at which to evaluate values and slopes.
-        point = jnp.where(
-            currents < lower,
-            lower,
-            jnp.where(currents > upper, upper, currents),
-        )
-
-        ix = jnp.searchsorted(self.breaks_d, point[0], side="right") - 1
-        iy = jnp.searchsorted(self.breaks_q, point[1], side="right") - 1
+        # Select the boundary cell outside the fitted domain,
+        # then evaluate its polynomial at the original currents.
+        ix = jnp.searchsorted(self.breaks_d, currents[0], side="right") - 1
+        iy = jnp.searchsorted(self.breaks_q, currents[1], side="right") - 1
         ix = jnp.clip(ix, 0, len(self.inverse_d) - 1)
         iy = jnp.clip(iy, 0, len(self.inverse_q) - 1)
 
         scale_d = self.inverse_d[ix]
         scale_q = self.inverse_q[iy]
-
-        u = (point[0] - self.breaks_d[ix]) * scale_d
-        v = (point[1] - self.breaks_q[iy]) * scale_q
-
-        # Normalized distances beyond the bounds; zero inside.
-        delta_u = (currents[0] - point[0]) * scale_d
-        delta_v = (currents[1] - point[1]) * scale_q
+        u = (currents[0] - self.breaks_d[ix]) * scale_d
+        v = (currents[1] - self.breaks_q[iy]) * scale_q
 
         coefficients = self.patches[ix, iy]
-
         rows = coefficients[:, 0, :]
         rows_dv = jnp.zeros_like(rows)
 
@@ -164,33 +150,19 @@ class FluxInterpolator(eqx.Module):
             rows_dv = rows_dv * v + rows
             rows = rows * v + coefficients[:, b, :]
 
-        # First-order extension in the q direction.
-        rows = rows + delta_v * rows_dv
-
         flux = rows[0]
         du = jnp.zeros_like(flux)
         dv = rows_dv[0]
-        du_dv = jnp.zeros_like(flux)
 
         for a in range(1, self.kx + 1):
             du = du * u + flux
-            du_dv = du_dv * u + dv
             flux = flux * u + rows[a]
             dv = dv * u + rows_dv[a]
 
-        # First-order extension in the d direction.
-        # The mixed derivative keeps corner joins consistent.
-        flux = flux + delta_u * du
-        dv = dv + delta_u * du_dv
-
         inductances = jnp.stack(
-            (
-                du * scale_d,
-                dv * scale_q,
-            ),
+            (du * scale_d, dv * scale_q),
             axis=-1,
         )
-
         return flux, inductances
 
     @eqx.filter_jit
