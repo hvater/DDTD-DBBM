@@ -205,8 +205,9 @@ def construct_target_distribution(
                 low=-alg_params["grid_extend"],
                 high=alg_params["grid_extend"],
             )
-            weights = jnp.linalg.norm(vf.values, axis=-1)[:, None]
-            weights = weights / jnp.sum(weights)
+            weights = jnp.linalg.norm(vf.values, axis=-1)
+            weights = jnp.where(mask, weights, 0.0)
+            weights = weights / weights.sum()
         elif excitation_objective == "dmpe_static_mixture_dynamics":
             vf = DynamicsVectorField.from_env(
                 env,
