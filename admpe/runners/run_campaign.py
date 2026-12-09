@@ -153,13 +153,30 @@ def make_slots(hardware):
             gpu_ids = [] if visible in ("", "-1") else visible.split(",")
         else:
             result = subprocess.run(
-                ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+                ["nvidia-smi", "-L"],
                 check=True,
                 text=True,
                 capture_output=True,
                 timeout=10,
             )
-            gpu_ids = result.stdout.split()
+
+            devices = {}
+            current_gpu = None
+
+            for line in result.stdout.splitlines():
+                match = re.search(r"\(UUID: ((?:GPU|MIG)-[^)]+)\)", line)
+                if match is None:
+                    continue
+
+                uuid = match.group(1)
+                if line.startswith("GPU "):
+                    current_gpu = uuid
+                    devices[current_gpu] = []
+                elif line.lstrip().startswith("MIG ") and current_gpu is not None:
+                    devices[current_gpu].append(uuid)
+
+            gpu_ids = [uuid for parent, instances in devices.items() for uuid in (instances or [parent])]
+
     if not isinstance(gpu_ids, list) or len(set(map(str, gpu_ids))) != len(gpu_ids):
         raise ValueError("hardware.gpus must be 'auto' or a list of distinct GPU IDs.")
     cores = sorted(os.sched_getaffinity(0))
