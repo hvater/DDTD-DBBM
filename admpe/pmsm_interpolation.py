@@ -7,6 +7,7 @@ from scipy.interpolate import BSpline, RectBivariateSpline
 import jax
 import jax.numpy as jnp
 import equinox as eqx
+from equinox.internal import unvmap_all
 
 
 def construct_spline_interpolation(
@@ -64,6 +65,9 @@ class FluxInterpolator(eqx.Module):
     Outside the domain, C4 bands blend boundary polynomials into tangent
     continuations. Edges become linear in the exterior coordinate; corners
     become affine in both coordinates. The fitted domain is unchanged.
+    Interior evaluations use Horner's method. Under vmap this fast path is
+    selected only when every point in the mapped group is inside; mixed
+    groups use the continuation formula, which is valid on both sides.
 
     The two-dimensional blend combines the original polynomial, the two
     edge tangents, and the corner tangent plane, with weights respectively
@@ -225,6 +229,45 @@ class FluxInterpolator(eqx.Module):
         scale_d = self.inverse_d[ix]
         scale_q = self.inverse_q[iy]
         coefficients = self.patches[ix, iy]
+
+        inside = (
+            (currents[0] >= self.breaks_d[0])
+            & (currents[0] <= self.breaks_d[-1])
+            & (currents[1] >= self.breaks_q[0])
+            & (currents[1] <= self.breaks_q[-1])
+        )
+        # A mapped predicate makes lax.cond evaluate both branches. Reducing
+        # over vmap axes keeps one actual branch for the whole mapped group.
+        # The continuation remains valid for interior points in mixed groups.
+        return jax.lax.cond(
+            unvmap_all(inside),
+            lambda: self._evaluate_interior(currents, ix, iy, scale_d, scale_q, coefficients),
+            lambda: self._evaluate_continuation(currents, ix, iy, scale_d, scale_q, coefficients),
+        )
+
+    def _evaluate_interior(self, currents, ix, iy, scale_d, scale_q, coefficients):
+        """Original Horner evaluation and analytic Jacobian inside the table."""
+        u = (currents[0] - self.breaks_d[ix]) * scale_d
+        v = (currents[1] - self.breaks_q[iy]) * scale_q
+        rows = coefficients[:, 0, :]
+        rows_dv = jnp.zeros_like(rows)
+
+        for b in range(1, self.ky + 1):
+            rows_dv = rows_dv * v + rows
+            rows = rows * v + coefficients[:, b, :]
+
+        flux = rows[0]
+        du = jnp.zeros_like(flux)
+        dv = rows_dv[0]
+        for a in range(1, self.kx + 1):
+            du = du * u + flux
+            flux = flux * u + rows[a]
+            dv = dv * u + rows_dv[a]
+
+        return flux, jnp.stack((du * scale_d, dv * scale_q), axis=-1)
+
+    def _evaluate_continuation(self, currents, ix, iy, scale_d, scale_q, coefficients):
+        """Smooth exterior evaluation, also valid throughout the fitted domain."""
 
         ad, bd, offset_d, dad, doffset_d = self._continuation_basis(
             currents[0], self.breaks_d, self.breaks_d[ix], scale_d, self.transition_width[0], self.kx
