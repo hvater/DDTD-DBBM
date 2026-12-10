@@ -20,6 +20,7 @@ from admpe.pmsm_interpolation import (
 
 class NominalSpeedPMSM(PMSM):
     nominal_rpm: float = eqx.field(static=True)
+    integration_substeps: int = eqx.field(static=True)
     flux_interpolator: FluxInterpolator
 
     def __init__(
@@ -27,9 +28,13 @@ class NominalSpeedPMSM(PMSM):
         nominal_rpm=4000.0,
         *,
         tau=1e-4,
+        integration_substeps=8,
         process_noise_variance=0.0,
         flux_interpolator: FluxInterpolator | None = None,
     ):
+        if not isinstance(integration_substeps, int) or integration_substeps < 1:
+            raise ValueError("integration_substeps must be a positive integer.")
+        self.integration_substeps = integration_substeps
         self.nominal_rpm = float(nominal_rpm)
         super().__init__(
             saturated=True,
@@ -55,6 +60,42 @@ class NominalSpeedPMSM(PMSM):
             )
             if flux_interpolator is None
             else flux_interpolator
+        )
+
+    def _ode_solver_step(self, state, action):
+        """Advance one sampling interval with a constant voltage and fixed substeps."""
+        physical = state.physical_state
+        args = (self.env_properties.static_params, physical.omega_el)
+        term = diffrax.ODETerm(partial(self.nonlinear_ode, action=lambda t: action))
+        y0 = (physical.i_d, physical.i_q, physical.epsilon)
+        dt = jnp.asarray(self.tau / self.integration_substeps, dtype=physical.i_d.dtype)
+
+        # Initialize for this action; cached derivatives from the preceding
+        # sampling interval may correspond to a different voltage.
+        solver_state = self._solver.init(term, jnp.zeros_like(dt), dt, y0, args)
+
+        def substep(carry, k):
+            y, cached_solver_state = carry
+            t0 = k * dt
+            y, _, _, cached_solver_state, _ = self._solver.step(
+                term, t0, t0 + dt, y, args, cached_solver_state, made_jump=False,
+            )
+            return (y, cached_solver_state), None
+
+        (y, solver_state), _ = jax.lax.scan(
+            substep, (y0, solver_state), jnp.arange(self.integration_substeps),
+        )
+        i_d, i_q, epsilon = y
+        epsilon = (epsilon + jnp.pi) % (2 * jnp.pi) - jnp.pi
+        torque = self.currents_to_torque_saturated(i_d, i_q)
+        physical = eqx.tree_at(
+            lambda s: (s.i_d, s.i_q, s.epsilon, s.torque),
+            physical,
+            (i_d, i_q, epsilon, torque),
+        )
+        additions = self.Additions(solver_state=solver_state, active_solver_state=True)
+        return eqx.tree_at(
+            lambda s: (s.physical_state, s.additions), state, (physical, additions),
         )
 
     def generate_observation(self, state):
@@ -225,10 +266,11 @@ def pmsm_penalty(env, x, u):
     return penalty
 
 
-def setup_env(*, fast: bool = False):
+def setup_env(*, fast: bool = False, integration_substeps: int = 8):
     env_params = dict(
         nominal_rpm=4000.0,
         tau=1e-4,
+        integration_substeps=integration_substeps,
         process_noise_variance=0.0,
     )
     env_class = FastNominalSpeedPMSM if fast else NominalSpeedPMSM
@@ -256,6 +298,7 @@ class FastNominalSpeedPMSM(NominalSpeedPMSM):
         nominal_rpm=4000.0,
         *,
         tau=1e-4,
+        integration_substeps=8,
         process_noise_variance=0.0,
         solver=None,
         flux_interpolator: FluxInterpolator | None = None,
@@ -263,6 +306,7 @@ class FastNominalSpeedPMSM(NominalSpeedPMSM):
         super().__init__(
             nominal_rpm=nominal_rpm,
             tau=tau,
+            integration_substeps=integration_substeps,
             process_noise_variance=process_noise_variance,
             flux_interpolator=flux_interpolator if flux_interpolator is not None else None,
         )

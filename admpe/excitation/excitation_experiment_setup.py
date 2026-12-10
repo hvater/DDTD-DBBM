@@ -182,11 +182,9 @@ def construct_target_distribution(
             selected = selected & (q[0] > -1.0)
         return selected
 
-    curvature_dynamics = None
     if system_name == "pmsm_nominal" and excitation_objective in ("dmpe_static_curv", "dmpe_static_mixture_curv"):
         # Record the target integration setting in saved experiment parameters.
-        alg_params["target_integration_substeps"] = 64
-        curvature_dynamics = _make_pmsm_curvature_dynamics(env, n_substeps=alg_params["target_integration_substeps"])
+        alg_params["target_integration_substeps"] = env.integration_substeps
 
     if excitation_objective == "dmpe_uniform":
         target_distribution = uniform_kde_target(
@@ -234,7 +232,6 @@ def construct_target_distribution(
                 high=alg_params["grid_extend"],
                 use_discrete_dynamics=True,
                 smooth_domain=curvature_domain,
-                discrete_dynamics_fn=curvature_dynamics,
             )
             weights = vf.values[:, 0]
             weights = weights / weights.sum()
@@ -247,7 +244,6 @@ def construct_target_distribution(
                 high=alg_params["grid_extend"],
                 use_discrete_dynamics=True,
                 smooth_domain=curvature_domain,
-                discrete_dynamics_fn=curvature_dynamics,
             )
             curv_weights = vf.values[:, 0]
             curv_weights = jnp.where(mask, curv_weights, 0.0)
@@ -548,6 +544,7 @@ def setup_experiment(
         planning_env = FastNominalSpeedPMSM(
             nominal_rpm=env.nominal_rpm,
             tau=env.tau,
+            integration_substeps=env.integration_substeps,
             process_noise_variance=0.0,
             solver=diffrax.Heun(),
             flux_interpolator=env.flux_interpolator,
